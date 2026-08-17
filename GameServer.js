@@ -51,6 +51,28 @@ function calculateDamage(baseDamage, distance, maxRange, noFalloff = false) {
   return baseDamage * Math.max(0, 1 - distance / maxRange);
 }
 
+// ── Food heals — the Chesham joke (keep in sync with shared/constants.js) ──
+const FOOD = {
+  BAD_CHANCE: 0.2,
+  POISON_DPS: 3,
+  POISON_TICKS: 20,     // 1/s → 60 total damage
+  RESPAWN_MS: 45000,
+  MAX_EAT_DISTANCE: 6,  // server sanity check on the walk-over claim
+};
+const FOOD_DEFS = [
+  { id: 'periperi', killfeedName: 'Peri Peri Chicken', spawn: { x: -10, z: 14 }, heal: 100 },
+  { id: 'kebab',    killfeedName: 'Burger Inn',        spawn: { x: 3, z: -55 },  heal: 100 },
+  { id: 'tandoori', killfeedName: 'Chesham Tandoori',  spawn: { x: -34, z: -75 }, heal: 120 },
+];
+
+function initFood(lobby) {
+  lobby.food = FOOD_DEFS.map((def) => ({ def, active: true, respawnAt: 0 }));
+}
+
+function foodStatePayload(lobby) {
+  return { items: lobby.food.map((f) => ({ id: f.def.id, active: f.active })) };
+}
+
 export class GameServer {
   constructor(io) {
     this.io = io;
@@ -101,6 +123,7 @@ export class GameServer {
         const spawn = getRandomSpawnFarFrom(opponent ? opponent.position : null);
         p.position = { ...spawn };
         p.health = 300;
+        p.poison = null; // fresh round: food poisoning does not carry over
         p.alive = true;
         this.io.to(lobbyId).emit('player_respawn', {
           id: p.id,
@@ -168,6 +191,8 @@ export class GameServer {
         kills: 0,
         deaths: 0,
         lastInput: null,
+        loadout: null,
+        ready: false,
       };
 
       lobby.players.set(socket.id, player);
@@ -189,6 +214,7 @@ export class GameServer {
             name: p.name,
             team: p.team,
             position: p.position,
+            ready: p.ready,
           });
         }
       }
@@ -267,8 +293,11 @@ export class GameServer {
             const atkX = data.direction.x || 0;
             const atkZ = data.direction.z || 0;
             const targetYaw = target.rotation.y || 0;
-            const tgtFwdX = Math.sin(targetYaw);
-            const tgtFwdZ = Math.cos(targetYaw);
+            // Camera yaw convention: at yaw 0 the player faces -Z, so the
+            // victim's forward is (-sin, -cos). Attack direction aligned with
+            // the victim's forward = struck from behind.
+            const tgtFwdX = -Math.sin(targetYaw);
+            const tgtFwdZ = -Math.cos(targetYaw);
             const dot = atkX * tgtFwdX + atkZ * tgtFwdZ;
             if (dot > 0.3) {
               damage = 9999;
@@ -314,6 +343,15 @@ export class GameServer {
     socket.on('throw_grenade', (data) => {
       const lobbyId = this.playerLobbyMap.get(socket.id);
       if (!lobbyId) return;
+      // Anti-spam: client enforces an 8s grenade cooldown — ignore faster throws
+      // (7.5s tolerance for clock skew)
+      const lobby = this.lobbies.get(lobbyId);
+      const player = lobby?.players.get(socket.id);
+      if (player) {
+        const now = Date.now();
+        if (now - (player.lastGrenadeAt || 0) < 7500) return;
+        player.lastGrenadeAt = now;
+      }
       this.io.to(lobbyId).emit('grenade_thrown', {
         id: socket.id,
         position: data.position,
@@ -321,6 +359,71 @@ export class GameServer {
       });
     });
 
+    // Ready-up: each player locks in a loadout; match starts when both have
+    socket.on('select_loadout', (data, callback) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'waiting') return;
+      const player = lobby.players.get(socket.id);
+      if (!player) return;
+
+      player.loadout = Array.isArray(data?.loadout) ? data.loadout.slice(0, 4) : [0, 1, 2, 3];
+      player.ready = true;
+      socket.to(lobbyId).emit('opponent_ready', { id: socket.id, name: player.name });
+      if (callback) callback({ ok: true });
+      console.log(`[Lobby ${lobbyId}] ${player.name} locked in [${player.loadout}]`);
+
+      if (lobby.players.size >= 2 && [...lobby.players.values()].every((p) => p.ready)) {
+        lobby.state = 'playing';
+        lobby.startTime = Date.now();
+        initFood(lobby);
+        this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
+        this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
+        console.log(`[Lobby ${lobbyId}] All players locked in — game started!`);
+      }
+    });
+
+    // Food pickup: server owns the state and the 80/20 roll
+    socket.on('eat_food', ({ foodId }) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing' || !lobby.food) return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.alive) return;
+      const item = lobby.food.find((f) => f.def.id === foodId);
+      if (!item || !item.active) return;
+
+      // Sanity check the walk-over claim against the last known position
+      const dx = (player.position?.x || 0) - item.def.spawn.x;
+      const dz = (player.position?.z || 0) - item.def.spawn.z;
+      if (dx * dx + dz * dz > FOOD.MAX_EAT_DISTANCE * FOOD.MAX_EAT_DISTANCE) return;
+
+      item.active = false;
+      item.respawnAt = Date.now() + FOOD.RESPAWN_MS;
+
+      let outcome;
+      if (Math.random() < FOOD.BAD_CHANCE) {
+        outcome = 'poison';
+        player.poison = { ticksLeft: FOOD.POISON_TICKS, nextTickAt: Date.now() + 1000, foodName: item.def.killfeedName };
+        console.log(`[Food ${lobbyId}] ${player.name} ate dodgy ${item.def.id} — poisoned!`);
+      } else {
+        outcome = 'heal';
+        player.health = Math.min(300, player.health + item.def.heal);
+        console.log(`[Food ${lobbyId}] ${player.name} ate ${item.def.id} → hp ${player.health}`);
+      }
+
+      this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
+      this.io.to(lobbyId).emit('food_result', {
+        playerId: socket.id,
+        foodId,
+        outcome,
+        health: player.health,
+      });
+    });
+
+    // Legacy manual start — kept so an old client can still begin a match
     socket.on('start_game', () => {
       const lobbyId = this.playerLobbyMap.get(socket.id);
       if (!lobbyId) return;
@@ -329,7 +432,9 @@ export class GameServer {
 
       lobby.state = 'playing';
       lobby.startTime = Date.now();
+      initFood(lobby);
       this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
+      this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
       console.log(`[Lobby ${lobbyId}] Game started!`);
     });
 
@@ -355,8 +460,44 @@ export class GameServer {
   }
 
   tick() {
+    const now = Date.now();
     for (const [lobbyId, lobby] of this.lobbies) {
       if (lobby.players.size === 0) continue;
+
+      if (lobby.state === 'playing' && lobby.food) {
+        // Food respawns
+        let foodChanged = false;
+        for (const item of lobby.food) {
+          if (!item.active && now >= item.respawnAt) {
+            item.active = true;
+            foodChanged = true;
+          }
+        }
+        if (foodChanged) this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
+
+        // Food-poisoning ticks (1/s). Lethal only if the eater was already low —
+        // total damage is capped at POISON_TICKS × POISON_DPS.
+        for (const p of lobby.players.values()) {
+          if (!p.poison || !p.alive) continue;
+          if (now < p.poison.nextTickAt) continue;
+          p.poison.nextTickAt += 1000;
+          p.poison.ticksLeft--;
+          p.health -= FOOD.POISON_DPS;
+
+          if (p.health <= 0) {
+            const foodName = p.poison.foodName;
+            p.poison = null;
+            // The shop gets the kill; the opponent gets the round
+            const opponentTeam = p.team === TEAMS.A ? TEAMS.B : TEAMS.A;
+            const shopShooter = { id: null, name: foodName, team: opponentTeam, kills: 0 };
+            console.log(`[Food ${lobbyId}] ${p.name} was killed by ${foodName}`);
+            this.handleKill(lobbyId, lobby, shopShooter, p, 'FOOD POISONING');
+          } else {
+            this.io.to(p.id).emit('damage', { health: p.health, attackerId: null });
+            if (p.poison.ticksLeft <= 0) p.poison = null;
+          }
+        }
+      }
 
       const players = [];
       for (const p of lobby.players.values()) {
