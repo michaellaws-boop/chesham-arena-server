@@ -59,18 +59,36 @@ const FOOD = {
   RESPAWN_MS: 45000,
   MAX_EAT_DISTANCE: 6,  // server sanity check on the walk-over claim
 };
-const FOOD_DEFS = [
-  { id: 'periperi', killfeedName: 'Peri Peri Chicken', spawn: { x: -10, z: 14 }, heal: 100 },
-  { id: 'kebab',    killfeedName: 'Burger Inn',        spawn: { x: 3, z: -55 },  heal: 100 },
-  { id: 'tandoori', killfeedName: 'Chesham Tandoori',  spawn: { x: -34, z: -75 }, heal: 120 },
+const FOOD_TYPES = {
+  periperi: { killfeedName: 'Peri Peri Chicken', heal: 100 },
+  kebab:    { killfeedName: 'Burger Inn',        heal: 100 },
+  tandoori: { killfeedName: 'Chesham Tandoori',  heal: 120 },
+};
+// Fixed-type landmark spawns + extra spawns (type: null) that serve a random
+// shop, re-rolled on every respawn
+const FOOD_SPAWNS = [
+  { id: 'periperi',   x: -10,  z: 14,  type: 'periperi' },
+  { id: 'kebab',      x: 3,    z: -55, type: 'kebab' },
+  { id: 'tandoori',   x: -34,  z: -75, type: 'tandoori' },
+  { id: 'redlion',    x: 11,   z: 45,  type: null },
+  { id: 'park',       x: -58,  z: -22, type: null },
+  { id: 'churchyard', x: -72,  z: 18,  type: null },
+  { id: 'eaststreet', x: 34.5, z: -18, type: null },
 ];
+const FOOD_TYPE_IDS = Object.keys(FOOD_TYPES);
+const randomFoodType = () => FOOD_TYPE_IDS[Math.floor(Math.random() * FOOD_TYPE_IDS.length)];
 
 function initFood(lobby) {
-  lobby.food = FOOD_DEFS.map((def) => ({ def, active: true, respawnAt: 0 }));
+  lobby.food = FOOD_SPAWNS.map((s) => ({
+    spawn: s,
+    type: s.type || randomFoodType(),
+    active: true,
+    respawnAt: 0,
+  }));
 }
 
 function foodStatePayload(lobby) {
-  return { items: lobby.food.map((f) => ({ id: f.def.id, active: f.active })) };
+  return { items: lobby.food.map((f) => ({ id: f.spawn.id, active: f.active, type: f.type })) };
 }
 
 export class GameServer {
@@ -392,12 +410,13 @@ export class GameServer {
       if (!lobby || lobby.state !== 'playing' || !lobby.food) return;
       const player = lobby.players.get(socket.id);
       if (!player || !player.alive) return;
-      const item = lobby.food.find((f) => f.def.id === foodId);
+      const item = lobby.food.find((f) => f.spawn.id === foodId);
       if (!item || !item.active) return;
+      const type = FOOD_TYPES[item.type];
 
       // Sanity check the walk-over claim against the last known position
-      const dx = (player.position?.x || 0) - item.def.spawn.x;
-      const dz = (player.position?.z || 0) - item.def.spawn.z;
+      const dx = (player.position?.x || 0) - item.spawn.x;
+      const dz = (player.position?.z || 0) - item.spawn.z;
       if (dx * dx + dz * dz > FOOD.MAX_EAT_DISTANCE * FOOD.MAX_EAT_DISTANCE) return;
 
       item.active = false;
@@ -406,12 +425,12 @@ export class GameServer {
       let outcome;
       if (Math.random() < FOOD.BAD_CHANCE) {
         outcome = 'poison';
-        player.poison = { ticksLeft: FOOD.POISON_TICKS, nextTickAt: Date.now() + 1000, foodName: item.def.killfeedName };
-        console.log(`[Food ${lobbyId}] ${player.name} ate dodgy ${item.def.id} — poisoned!`);
+        player.poison = { ticksLeft: FOOD.POISON_TICKS, nextTickAt: Date.now() + 1000, foodName: type.killfeedName };
+        console.log(`[Food ${lobbyId}] ${player.name} ate dodgy ${item.type} @ ${foodId} — poisoned!`);
       } else {
         outcome = 'heal';
-        player.health = Math.min(300, player.health + item.def.heal);
-        console.log(`[Food ${lobbyId}] ${player.name} ate ${item.def.id} → hp ${player.health}`);
+        player.health = Math.min(300, player.health + type.heal);
+        console.log(`[Food ${lobbyId}] ${player.name} ate ${item.type} @ ${foodId} → hp ${player.health}`);
       }
 
       this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
@@ -470,6 +489,7 @@ export class GameServer {
         for (const item of lobby.food) {
           if (!item.active && now >= item.respawnAt) {
             item.active = true;
+            if (!item.spawn.type) item.type = randomFoodType();
             foodChanged = true;
           }
         }
