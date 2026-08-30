@@ -58,37 +58,57 @@ const FOOD = {
   POISON_TICKS: 20,     // 1/s → 60 total damage
   RESPAWN_MS: 45000,
   MAX_EAT_DISTANCE: 6,  // server sanity check on the walk-over claim
+  ITEM_COUNT: 7,        // drives the slot0..slotN id namespace — client mirrors it
 };
 const FOOD_TYPES = {
   periperi: { killfeedName: 'Peri Peri Chicken', heal: 100 },
   kebab:    { killfeedName: 'Burger Inn',        heal: 100 },
   tandoori: { killfeedName: 'Chesham Tandoori',  heal: 120 },
 };
-// Fixed-type landmark spawns + extra spawns (type: null) that serve a random
-// shop, re-rolled on every respawn
-const FOOD_SPAWNS = [
-  { id: 'periperi',   x: -10,  z: 14,  type: 'periperi' },
-  { id: 'kebab',      x: 3,    z: -55, type: 'kebab' },
-  { id: 'tandoori',   x: -34,  z: -75, type: 'tandoori' },
-  { id: 'redlion',    x: 11,   z: 45,  type: null },
-  { id: 'park',       x: -58,  z: -22, type: null },
-  { id: 'churchyard', x: -72,  z: 18,  type: null },
-  { id: 'eaststreet', x: 34.5, z: -18, type: null },
+// Candidate spawn points — shop AND location random, re-rolled per respawn.
+// Keep in sync with shared/constants.js FOOD_SPAWN_POOL.
+const FOOD_SPAWN_POOL = [
+  { x: -10,  z: 14 },  // market square, by the clock tower
+  { x: 3,    z: -55 }, // war memorial plaza
+  { x: -34,  z: -75 }, // outside the Elgiva
+  { x: 11,   z: 45 },  // outside the Red Lion pub
+  { x: -58,  z: -22 }, // SE corner of the park
+  { x: -69,  z: 18 },  // churchyard hill east slope (x≤-70 is inside the church GLB collider — unreachable)
+  { x: 34.5, z: -18 }, // mid East Street
+  { x: -3.5, z: -20 }, // mid High Street
+  { x: -3.5, z: -85 }, // Broad Street
+  { x: -28.5, z: -20 }, // dual carriageway
+  { x: -60,  z: 48 },  // Church Street, by the cottages
+  { x: -5,   z: 41 },  // Red Lion Street west
 ];
 const FOOD_TYPE_IDS = Object.keys(FOOD_TYPES);
 const randomFoodType = () => FOOD_TYPE_IDS[Math.floor(Math.random() * FOOD_TYPE_IDS.length)];
 
+function pickFreeSpawn(food, exclude = null) {
+  const free = FOOD_SPAWN_POOL.filter(
+    (p) => !food.some((f) => f !== exclude && f.x === p.x && f.z === p.z),
+  );
+  const pool = free.length ? free : FOOD_SPAWN_POOL;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 function initFood(lobby) {
-  lobby.food = FOOD_SPAWNS.map((s) => ({
-    spawn: s,
-    type: s.type || randomFoodType(),
-    active: true,
-    respawnAt: 0,
-  }));
+  lobby.food = [];
+  for (let i = 0; i < FOOD.ITEM_COUNT; i++) {
+    const spot = pickFreeSpawn(lobby.food);
+    lobby.food.push({
+      id: `slot${i}`,
+      x: spot.x,
+      z: spot.z,
+      type: randomFoodType(),
+      active: true,
+      respawnAt: 0,
+    });
+  }
 }
 
 function foodStatePayload(lobby) {
-  return { items: lobby.food.map((f) => ({ id: f.spawn.id, active: f.active, type: f.type })) };
+  return { items: lobby.food.map((f) => ({ id: f.id, active: f.active, type: f.type, x: f.x, z: f.z })) };
 }
 
 export class GameServer {
@@ -223,6 +243,13 @@ export class GameServer {
         team: player.team,
         position: player.position,
       });
+
+      // Joining a match already in progress: positions/types live only in
+      // food_state now, so the joiner must get a snapshot or their client
+      // runs practice-mode food at self-rolled points all match
+      if (lobby.state === 'playing' && lobby.food) {
+        socket.emit('food_state', foodStatePayload(lobby));
+      }
 
       const existingPlayers = [];
       for (const [id, p] of lobby.players) {
@@ -410,13 +437,13 @@ export class GameServer {
       if (!lobby || lobby.state !== 'playing' || !lobby.food) return;
       const player = lobby.players.get(socket.id);
       if (!player || !player.alive) return;
-      const item = lobby.food.find((f) => f.spawn.id === foodId);
+      const item = lobby.food.find((f) => f.id === foodId);
       if (!item || !item.active) return;
       const type = FOOD_TYPES[item.type];
 
       // Sanity check the walk-over claim against the last known position
-      const dx = (player.position?.x || 0) - item.spawn.x;
-      const dz = (player.position?.z || 0) - item.spawn.z;
+      const dx = (player.position?.x || 0) - item.x;
+      const dz = (player.position?.z || 0) - item.z;
       if (dx * dx + dz * dz > FOOD.MAX_EAT_DISTANCE * FOOD.MAX_EAT_DISTANCE) return;
 
       item.active = false;
@@ -489,7 +516,10 @@ export class GameServer {
         for (const item of lobby.food) {
           if (!item.active && now >= item.respawnAt) {
             item.active = true;
-            if (!item.spawn.type) item.type = randomFoodType();
+            const spot = pickFreeSpawn(lobby.food, item);
+            item.x = spot.x;
+            item.z = spot.z;
+            item.type = randomFoodType();
             foodChanged = true;
           }
         }
