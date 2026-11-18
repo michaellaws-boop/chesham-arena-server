@@ -10,17 +10,17 @@ const TEAMS = { A: 'teamA', B: 'teamB' };
 // Spawn points spread around the map — pick random ones, far from opponent
 const SPAWN_POINTS = [
   { x: -10, y: 1.7, z: -48 },  // north end of High St
-  { x: -10, y: 1.7, z: 45 },   // south end of High St
-  { x: 35, y: 1.7, z: -20 },   // east side near East St
+  { x: -3, y: 1.7, z: 24 },    // south end of High St
+  { x: 24.5, y: 1.7, z: -20 }, // East St
   { x: -20, y: 1.7, z: -10 },  // west side shops
   { x: -10, y: 1.7, z: 10 },   // market square area
-  { x: 30, y: 1.7, z: 20 },    // east side south
+  { x: 27, y: 1.7, z: 20 },    // East St south
   { x: -20, y: 1.7, z: -40 },  // near Church St
-  { x: 20, y: 1.7, z: 40 },    // Red Lion St area
-  { x: -50, y: 4.2, z: -60 },  // churchyard hill
-  { x: 40, y: 1.7, z: -40 },   // far east corner
-  { x: -55, y: 1.7, z: 12 },   // park near lake
-  { x: -75, y: 1.7, z: 14 },   // park far side (playground)
+  { x: 22, y: 1.7, z: 34 },    // Red Lion St
+  { x: -52, y: 1.7, z: -60 },  // park, north end of the promenade
+  { x: 36, y: 1.7, z: -45 },   // far east corner
+  { x: -42, y: 1.7, z: 6 },    // top of Church St, by the park corner
+  { x: -70, y: 1.7, z: -30 },  // upper park (client lifts the player onto the slope)
 ];
 
 function getRandomSpawnFarFrom(otherPos) {
@@ -71,15 +71,15 @@ const FOOD_SPAWN_POOL = [
   { x: -10,  z: 14 },  // market square, by the clock tower
   { x: 3,    z: -55 }, // war memorial plaza
   { x: -34,  z: -75 }, // outside the Elgiva
-  { x: 11,   z: 45 },  // outside the Red Lion pub
+  { x: 11,   z: 38.5 },  // outside the Red Lion pub
   { x: -58,  z: -22 }, // SE corner of the park
   { x: -69,  z: 18 },  // churchyard hill east slope (x≤-70 is inside the church GLB collider — unreachable)
-  { x: 34.5, z: -18 }, // mid East Street
+  { x: 24.5, z: -18 }, // mid East Street
   { x: -3.5, z: -20 }, // mid High Street
   { x: -3.5, z: -85 }, // Broad Street
   { x: -28.5, z: -20 }, // dual carriageway
-  { x: -60,  z: 48 },  // Church Street, by the cottages
-  { x: -5,   z: 41 },  // Red Lion Street west
+  { x: -62,  z: 43.5 },  // Church Street, by the cottages
+  { x: -5,   z: 34 },  // Red Lion Street west
 ];
 const FOOD_TYPE_IDS = Object.keys(FOOD_TYPES);
 const randomFoodType = () => FOOD_TYPE_IDS[Math.floor(Math.random() * FOOD_TYPE_IDS.length)];
