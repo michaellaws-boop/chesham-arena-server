@@ -54,8 +54,8 @@ function calculateDamage(baseDamage, distance, maxRange, noFalloff = false) {
 // ── Food heals — the Chesham joke (keep in sync with shared/constants.js) ──
 const FOOD = {
   BAD_CHANCE: 0.2,
-  POISON_DPS: 3,
-  POISON_TICKS: 20,     // 1/s → 60 total damage
+  POISON_DPS: 4,
+  POISON_TICKS: 20,     // 1/s → 80 total damage
   RESPAWN_MS: 45000,
   MAX_EAT_DISTANCE: 6,  // server sanity check on the walk-over claim
   ITEM_COUNT: 7,        // drives the slot0..slotN id namespace — client mirrors it
