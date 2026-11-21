@@ -44,7 +44,19 @@ const WEAPONS = {
   SNIPER: { name: 'Sniper Rifle', slot: 4, damage: 50, range: 150 },
   LASER: { name: 'Laser Rifle', slot: 5, damage: 40, range: 120 },
   KATANA: { name: 'Katana', slot: 2, damage: 140, range: 3.2 },
+  SHOTGUN: { name: 'Pump Shotgun', slot: 0, damage: 18, range: 30, pellets: 10 },
+  RPG: { name: 'Rocket Launcher', slot: 0, damage: 150, range: 9 },
+  UZI: { name: 'Uzi', slot: 1, damage: 13, range: 35 },
+  WHIP: { name: 'Whip', slot: 2, damage: 30, range: 12, pullStop: 2.5 },
+  SMOKE: { name: 'Smoke Grenade', slot: 3, damage: 0, range: 6, cooldownMs: 15000, durationMs: 12000 },
+  MINE: { name: 'Landmine', slot: 3, damage: 150, range: 7, triggerRadius: 2.5, armMs: 1500, maxPlaced: 2 },
 };
+// Index order must match WEAPONS_LIST in the client's shared/constants.js
+const WEAPON_KEYS = ['AR', 'PISTOL', 'KNIFE', 'GRENADE', 'SNIPER', 'LASER', 'KATANA', 'SHOTGUN', 'RPG', 'UZI', 'WHIP', 'SMOKE', 'MINE'];
+const NO_FALLOFF = new Set(['SNIPER', 'LASER', 'WHIP']);
+const HEADSHOT_WEAPONS = new Set(['AR', 'PISTOL', 'SNIPER', 'UZI']);
+const PLAYER_EYE_HEIGHT = 1.7;
+const finite3 = (v) => v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 
 function calculateDamage(baseDamage, distance, maxRange, noFalloff = false) {
   if (noFalloff) return baseDamage; // sniper/laser — no falloff
@@ -130,6 +142,10 @@ export class GameServer {
     shooter.kills++;
     lobby.scores[shooter.team]++;
 
+    // A round ends with every kill: mines do not carry into the next one
+    lobby.mines = [];
+    this.io.to(lobbyId).emit('mines_cleared');
+
     this.io.to(lobbyId).emit('player_killed', {
       killerId: shooter.id,
       killerName: shooter.name,
@@ -154,6 +170,9 @@ export class GameServer {
 
     // Respawn BOTH players after 2 seconds for next round
     setTimeout(() => {
+      // Again here: the survivor could still plant during the two-second wait
+      lobby.mines = [];
+      this.io.to(lobbyId).emit('mines_cleared');
       // Collect all player positions first, then spawn each far from opponents
       const players = [...lobby.players.values()];
       for (const p of players) {
@@ -299,15 +318,24 @@ export class GameServer {
       const shooter = lobby.players.get(socket.id);
       if (!shooter || !shooter.alive) return;
 
-      const weaponKeys = ['AR', 'PISTOL', 'KNIFE', 'GRENADE', 'SNIPER', 'LASER', 'KATANA'];
-      const weaponKey = weaponKeys[data.weapon] || 'AR';
+      const weaponKey = WEAPON_KEYS[data.weapon] || 'AR';
       const weapon = WEAPONS[weaponKey];
 
-      // Grenade AoE
+      // Smoke throw: rate-limited here; the cloud itself comes from smoke_pop
+      if (weaponKey === 'SMOKE') {
+        const now = Date.now();
+        if (now - (shooter.lastSmokeAt || 0) < weapon.cooldownMs - 500) return;
+        shooter.lastSmokeAt = now;
+        shooter.smokeOut = true;
+      }
+
+      // Blast damage (grenade, rocket). The shooter is never a target.
       if (data.grenadeAoE && Array.isArray(data.hitPlayers)) {
+        if (weaponKey !== 'GRENADE' && weaponKey !== 'RPG') return;
         for (const hp of data.hitPlayers) {
           const target = lobby.players.get(hp.id);
-          if (!target || !target.alive || target.team === shooter.team) continue;
+          if (!target || target.id === shooter.id || !target.alive || target.team === shooter.team) continue;
+          if (!Number.isFinite(hp.distance)) continue;
           const damage = calculateDamage(weapon.damage, hp.distance, weapon.range, false);
           if (damage <= 0) continue;
 
@@ -325,10 +353,18 @@ export class GameServer {
       }
 
       // Raycast hit
-      else if (data.hitPlayerId && data.distance !== undefined) {
+      else if (data.hitPlayerId && Number.isFinite(data.distance) && weapon.damage > 0 && weaponKey !== 'MINE' && weaponKey !== 'RPG') {
         const target = lobby.players.get(data.hitPlayerId);
-        if (target && target.alive && target.team !== shooter.team) {
-          let damage = calculateDamage(weapon.damage, data.distance, weapon.range, weaponKey === 'SNIPER' || weaponKey === 'LASER');
+        // The whip moves the victim, so its reach is checked against the
+        // server's own positions (4 m of slack for lag)
+        const whipTooFar = weaponKey === 'WHIP' && Math.hypot(
+          shooter.position.x - target?.position.x, shooter.position.y - target?.position.y, shooter.position.z - target?.position.z,
+        ) > weapon.range + 4;
+        if (target && target.alive && target.team !== shooter.team && !whipTooFar && data.distance <= weapon.range) {
+          let damage = calculateDamage(weapon.damage, data.distance, weapon.range, NO_FALLOFF.has(weaponKey));
+          if (weapon.pellets) {
+            damage *= Math.max(1, Math.min(weapon.pellets, Math.floor(data.pelletsHit) || 1));
+          }
           let isBackstab = false;
           let isHeadshot = false;
           console.log(`[Hit] ${shooter.name} → ${target.name} with ${weaponKey} at ${data.distance.toFixed(1)}m, base dmg=${damage.toFixed(1)}, target hp=${target.health}`);
@@ -351,7 +387,7 @@ export class GameServer {
           }
 
           // Headshot
-          if (!isBackstab && data.headshot && (weaponKey === 'AR' || weaponKey === 'PISTOL' || weaponKey === 'SNIPER')) {
+          if (!isBackstab && data.headshot && HEADSHOT_WEAPONS.has(weaponKey)) {
             if (weaponKey === 'SNIPER') {
               damage = 9999;
             } else {
@@ -372,17 +408,87 @@ export class GameServer {
               health: target.health,
               attackerId: shooter.id,
             });
+            // Whip: drag the victim to a point just in front of the attacker
+            if (weaponKey === 'WHIP') {
+              const dx = shooter.position.x - target.position.x;
+              const dz = shooter.position.z - target.position.z;
+              const d = Math.hypot(dx, dz);
+              if (d > weapon.pullStop) {
+                const k = (d - weapon.pullStop) / d;
+                this.io.to(target.id).emit('whip_pull', {
+                  x: target.position.x + dx * k,
+                  z: target.position.z + dz * k,
+                });
+              }
+            }
           }
         }
       }
 
-      // Broadcast shot visual
+      // Broadcast shot visual. aoe marks a blast report (origin = where it
+      // went off) as opposed to the weapon being fired.
       socket.to(lobbyId).emit('player_shot', {
         id: socket.id,
         weapon: data.weapon,
         origin: data.origin,
         direction: data.direction,
+        aoe: !!data.grenadeAoE,
       });
+    });
+
+    // The thrower's client simulates the canister and reports where it popped;
+    // the server relays that one position so both players get the same cloud
+    socket.on('smoke_pop', (data) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing') return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.smokeOut || !finite3(data?.position)) return;
+      player.smokeOut = false;
+      this.io.to(lobbyId).emit('smoke_cloud', {
+        id: socket.id,
+        x: data.position.x,
+        y: data.position.y,
+        z: data.position.z,
+        durationMs: WEAPONS.SMOKE.durationMs,
+      });
+    });
+
+    // Landmines live on the server. Only the owner is ever told where one is.
+    socket.on('plant_mine', (data) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing') return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.alive || !finite3(data?.position)) return;
+      const now = Date.now();
+      if (now - (player.lastMineAt || 0) < 800) return;
+      // At your feet: the claimed spot has to be near the last known position
+      if (Math.hypot(data.position.x - player.position.x, data.position.z - player.position.z) > 6) return;
+      player.lastMineAt = now;
+
+      const M = WEAPONS.MINE;
+      lobby.mines = lobby.mines || [];
+      const mine = {
+        id: uuidv4().slice(0, 8),
+        ownerId: socket.id,
+        team: player.team,
+        x: data.position.x,
+        y: data.position.y,
+        z: data.position.z,
+        armedAt: now + M.armMs,
+      };
+      const own = lobby.mines.filter((m) => m.ownerId === socket.id);
+      if (own.length >= M.maxPlaced) {
+        const oldest = own[0];
+        lobby.mines.splice(lobby.mines.indexOf(oldest), 1);
+        socket.emit('mine_removed', { id: oldest.id });
+      }
+      lobby.mines.push(mine);
+      socket.emit('mine_planted', { id: mine.id, x: mine.x, y: mine.y, z: mine.z, armMs: M.armMs });
+      console.log(`[Mine ${lobbyId}] ${player.name} planted ${mine.id} (${lobby.mines.filter((m) => m.ownerId === socket.id).length} down)`);
     });
 
     socket.on('throw_grenade', (data) => {
@@ -491,6 +597,7 @@ export class GameServer {
         if (lobby) {
           const player = lobby.players.get(socket.id);
           lobby.players.delete(socket.id);
+          if (lobby.mines) lobby.mines = lobby.mines.filter((m) => m.ownerId !== socket.id);
           this.io.to(lobbyId).emit('player_left', { id: socket.id });
           console.log(`[Lobby ${lobbyId}] ${player?.name || socket.id} left (${lobby.players.size} players)`);
 
@@ -545,6 +652,33 @@ export class GameServer {
           } else {
             this.io.to(p.id).emit('damage', { health: p.health, attackerId: null });
             if (p.poison.ticksLeft <= 0) p.poison = null;
+          }
+        }
+      }
+
+      // Landmines: an armed mine goes off when an enemy walks into its trigger
+      // radius. Nothing else touches them, so shots and grenades cannot.
+      if (lobby.state === 'playing' && lobby.mines?.length) {
+        const M = WEAPONS.MINE;
+        for (const mine of [...lobby.mines]) {
+          if (lobby.state !== 'playing' || !lobby.mines.includes(mine) || now < mine.armedAt) continue;
+          const reach = (p) => Math.hypot(p.position.x - mine.x, p.position.y - PLAYER_EYE_HEIGHT - mine.y, p.position.z - mine.z);
+          const enemies = [...lobby.players.values()].filter((p) => p.alive && p.team !== mine.team);
+          if (!enemies.some((p) => reach(p) < M.triggerRadius)) continue;
+
+          lobby.mines.splice(lobby.mines.indexOf(mine), 1);
+          this.io.to(lobbyId).emit('mine_exploded', { id: mine.id, ownerId: mine.ownerId, x: mine.x, y: mine.y, z: mine.z });
+          const owner = lobby.players.get(mine.ownerId);
+          for (const p of enemies) {
+            const damage = calculateDamage(M.damage, reach(p), M.range);
+            if (damage <= 0 || !p.alive) continue;
+            p.health -= damage;
+            console.log(`[Mine ${lobbyId}] ${mine.id} hit ${p.name} for ${damage.toFixed(1)}, hp now ${p.health.toFixed(1)}`);
+            if (p.health <= 0) {
+              this.handleKill(lobbyId, lobby, owner, p, M.name);
+            } else {
+              this.io.to(p.id).emit('damage', { health: p.health, attackerId: mine.ownerId });
+            }
           }
         }
       }
