@@ -47,13 +47,15 @@ const WEAPONS = {
   SHOTGUN: { name: 'Pump Shotgun', slot: 0, damage: 18, range: 30, pellets: 10 },
   RPG: { name: 'Rocket Launcher', slot: 0, damage: 150, range: 9 },
   UZI: { name: 'Uzi', slot: 1, damage: 13, range: 35 },
-  WHIP: { name: 'Whip', slot: 2, damage: 30, range: 12, pullStop: 2.5 },
+  WHIP: { name: 'Whip', slot: 2, damage: 30, range: 18, pullStop: 2.5 },
   SMOKE: { name: 'Smoke Grenade', slot: 3, damage: 0, range: 6, cooldownMs: 15000, durationMs: 12000 },
   MINE: { name: 'Landmine', slot: 3, damage: 150, range: 7, triggerRadius: 2.5, armMs: 1500, maxPlaced: 2 },
+  // Only for a player the dog has given one to (player.hasFlame)
+  FLAME: { name: 'Flamethrower', slot: 0, damage: 12, range: 9 },
 };
 // Index order must match WEAPONS_LIST in the client's shared/constants.js
-const WEAPON_KEYS = ['AR', 'PISTOL', 'KNIFE', 'GRENADE', 'SNIPER', 'LASER', 'KATANA', 'SHOTGUN', 'RPG', 'UZI', 'WHIP', 'SMOKE', 'MINE'];
-const NO_FALLOFF = new Set(['SNIPER', 'LASER', 'WHIP']);
+const WEAPON_KEYS = ['AR', 'PISTOL', 'KNIFE', 'GRENADE', 'SNIPER', 'LASER', 'KATANA', 'SHOTGUN', 'RPG', 'UZI', 'WHIP', 'SMOKE', 'MINE', 'FLAME'];
+const NO_FALLOFF = new Set(['SNIPER', 'LASER', 'WHIP', 'FLAME']);
 const HEADSHOT_WEAPONS = new Set(['AR', 'PISTOL', 'SNIPER', 'UZI']);
 const PLAYER_EYE_HEIGHT = 1.7;
 const finite3 = (v) => v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
@@ -121,6 +123,50 @@ function initFood(lobby) {
 
 function foodStatePayload(lobby) {
   return { items: lobby.food.map((f) => ({ id: f.id, active: f.active, type: f.type, x: f.x, z: f.z })) };
+}
+
+// ── The dog on Fullers Hill (keep in sync with shared/constants.js) ──
+// Tins of dog food lie about the map. Carry one to Jessie, she eats, and a
+// pet from whoever fed her earns a Flamethrower for the rest of the match.
+const DOG = {
+  X: -61.51, Z: 104.75,
+  MAX_DISTANCE: 6,       // sanity check on "I am next to the dog / the tin"
+  TIN_COUNT: 5,
+  TIN_RESPAWN_MS: 30000,
+  EAT_MS: 2500,
+  FULL_MS: 120000,
+};
+const DOG_FOOD_POOL = [
+  { x: -3.5, z: -32 }, { x: -6, z: 6 }, { x: 27, z: 5 }, { x: 14, z: 30 }, { x: 6, z: -62 },
+  { x: -12, z: -88 }, { x: -55, z: -45 }, { x: -50, z: 20 }, { x: -9, z: 57 }, { x: -21, z: 72.5 },
+  { x: -34, z: 84.5 }, { x: -76, z: 85.5 }, { x: -30, z: -68 }, { x: -28.5, z: 5 }, { x: 30, z: -40 },
+];
+
+function pickTinSpot(tins, exclude = null) {
+  const free = DOG_FOOD_POOL.filter((p) => !tins.some((t) => t !== exclude && t.x === p.x && t.z === p.z));
+  const pool = free.length ? free : DOG_FOOD_POOL;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function initDog(lobby) {
+  const tins = [];
+  for (let i = 0; i < DOG.TIN_COUNT; i++) {
+    const spot = pickTinSpot(tins);
+    tins.push({ id: `tin${i}`, x: spot.x, z: spot.z, active: true, respawnAt: 0 });
+  }
+  // state: 'hungry' → 'fed' (by fedBy, at fedAt) → 'full' (until hungryAt) → 'hungry'
+  lobby.dog = { tins, state: 'hungry', fedBy: null, fedAt: 0, hungryAt: 0 };
+}
+
+function dogStatePayload(lobby) {
+  const d = lobby.dog;
+  return {
+    tins: d.tins.map((t) => ({ id: t.id, x: t.x, z: t.z, active: t.active })),
+    state: d.state,
+    fedBy: d.fedBy,
+    carriers: [...lobby.players.values()].filter((p) => p.hasDogFood).map((p) => p.id),
+    armed: [...lobby.players.values()].filter((p) => p.hasFlame).map((p) => p.id),
+  };
 }
 
 export class GameServer {
@@ -269,6 +315,9 @@ export class GameServer {
       if (lobby.state === 'playing' && lobby.food) {
         socket.emit('food_state', foodStatePayload(lobby));
       }
+      if (lobby.state === 'playing' && lobby.dog) {
+        socket.emit('dog_state', dogStatePayload(lobby));
+      }
 
       const existingPlayers = [];
       for (const [id, p] of lobby.players) {
@@ -320,6 +369,7 @@ export class GameServer {
 
       const weaponKey = WEAPON_KEYS[data.weapon] || 'AR';
       const weapon = WEAPONS[weaponKey];
+      if (weaponKey === 'FLAME' && !shooter.hasFlame) return;
 
       // Smoke throw: rate-limited here; the cloud itself comes from smoke_pop
       if (weaponKey === 'SMOKE') {
@@ -529,8 +579,10 @@ export class GameServer {
         lobby.state = 'playing';
         lobby.startTime = Date.now();
         initFood(lobby);
+        initDog(lobby);
         this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
         this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
+        this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
         console.log(`[Lobby ${lobbyId}] All players locked in — game started!`);
       }
     });
@@ -575,6 +627,56 @@ export class GameServer {
       });
     });
 
+    // Dog food: walk over a tin to carry it (one at a time)
+    socket.on('dogfood_pickup', ({ tinId } = {}) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing' || !lobby.dog) return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.alive || player.hasDogFood) return;
+      const tin = lobby.dog.tins.find((t) => t.id === tinId);
+      if (!tin || !tin.active) return;
+      if (Math.hypot((player.position?.x || 0) - tin.x, (player.position?.z || 0) - tin.z) > DOG.MAX_DISTANCE) return;
+
+      tin.active = false;
+      tin.respawnAt = Date.now() + DOG.TIN_RESPAWN_MS;
+      player.hasDogFood = true;
+      console.log(`[Dog ${lobbyId}] ${player.name} picked up ${tinId}`);
+      this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
+    });
+
+    // Pressing the interact key next to the dog: feed her if carrying a tin,
+    // otherwise pet her — and a pet from whoever fed her earns the Flamethrower
+    socket.on('dog_interact', () => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing' || !lobby.dog) return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.alive) return;
+      if (Math.hypot((player.position?.x || 0) - DOG.X, (player.position?.z || 0) - DOG.Z) > DOG.MAX_DISTANCE) return;
+
+      const dog = lobby.dog, now = Date.now();
+      let event = 'pet';
+      if (dog.state === 'hungry' && player.hasDogFood) {
+        player.hasDogFood = false;
+        dog.state = 'fed';
+        dog.fedBy = socket.id;
+        dog.fedAt = now;
+        event = 'fed';
+      } else if (dog.state === 'fed' && dog.fedBy === socket.id && now - dog.fedAt >= DOG.EAT_MS) {
+        player.hasFlame = true;
+        dog.state = 'full';
+        dog.fedBy = null;
+        dog.hungryAt = now + DOG.FULL_MS;
+        event = 'reward';
+      }
+      console.log(`[Dog ${lobbyId}] ${player.name}: ${event} (dog is ${dog.state})`);
+      this.io.to(lobbyId).emit('dog_event', { playerId: socket.id, event });
+      if (event !== 'pet') this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
+    });
+
     // Legacy manual start — kept so an old client can still begin a match
     socket.on('start_game', () => {
       const lobbyId = this.playerLobbyMap.get(socket.id);
@@ -585,8 +687,10 @@ export class GameServer {
       lobby.state = 'playing';
       lobby.startTime = Date.now();
       initFood(lobby);
+      initDog(lobby);
       this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
       this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
+      this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
       console.log(`[Lobby ${lobbyId}] Game started!`);
     });
 
@@ -598,6 +702,12 @@ export class GameServer {
           const player = lobby.players.get(socket.id);
           lobby.players.delete(socket.id);
           if (lobby.mines) lobby.mines = lobby.mines.filter((m) => m.ownerId !== socket.id);
+          // She was waiting for a pet from someone who has gone: let anyone feed her again
+          if (lobby.dog && lobby.dog.state === 'fed' && lobby.dog.fedBy === socket.id) {
+            lobby.dog.state = 'hungry';
+            lobby.dog.fedBy = null;
+            this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
+          }
           this.io.to(lobbyId).emit('player_left', { id: socket.id });
           console.log(`[Lobby ${lobbyId}] ${player?.name || socket.id} left (${lobby.players.size} players)`);
 
@@ -654,6 +764,25 @@ export class GameServer {
             if (p.poison.ticksLeft <= 0) p.poison = null;
           }
         }
+      }
+
+      if (lobby.state === 'playing' && lobby.dog) {
+        const dog = lobby.dog;
+        let dogChanged = false;
+        for (const tin of dog.tins) {
+          if (!tin.active && now >= tin.respawnAt) {
+            const spot = pickTinSpot(dog.tins, tin);
+            tin.x = spot.x;
+            tin.z = spot.z;
+            tin.active = true;
+            dogChanged = true;
+          }
+        }
+        if (dog.state === 'full' && now >= dog.hungryAt) {
+          dog.state = 'hungry';
+          dogChanged = true;
+        }
+        if (dogChanged) this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
       }
 
       // Landmines: an armed mine goes off when an enemy walks into its trigger
