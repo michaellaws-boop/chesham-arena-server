@@ -119,6 +119,8 @@ function initFood(lobby) {
       respawnAt: 0,
     });
   }
+  // The chicken a shot red kite drops: off the map until kite_down places it, and it never respawns by itself
+  lobby.food.push({ id: 'kite', x: 0, z: 0, type: 'periperi', active: false, respawnAt: Infinity });
 }
 
 function foodStatePayload(lobby) {
@@ -605,7 +607,7 @@ export class GameServer {
       if (dx * dx + dz * dz > FOOD.MAX_EAT_DISTANCE * FOOD.MAX_EAT_DISTANCE) return;
 
       item.active = false;
-      item.respawnAt = Date.now() + FOOD.RESPAWN_MS;
+      item.respawnAt = item.id === 'kite' ? Infinity : Date.now() + FOOD.RESPAWN_MS;
 
       let outcome;
       if (Math.random() < FOOD.BAD_CHANCE) {
@@ -625,6 +627,27 @@ export class GameServer {
         outcome,
         health: player.health,
       });
+    });
+
+    // A player shot a red kite down (their client flies the birds): its peri
+    // peri chicken lands where they say, for anyone to eat
+    socket.on('kite_down', ({ x, z } = {}) => {
+      const lobbyId = this.playerLobbyMap.get(socket.id);
+      if (!lobbyId) return;
+      const lobby = this.lobbies.get(lobbyId);
+      if (!lobby || lobby.state !== 'playing' || !lobby.food) return;
+      const player = lobby.players.get(socket.id);
+      if (!player || !player.alive || !Number.isFinite(x) || !Number.isFinite(z)) return;
+      if (x < -114 || x > 42 || z < -150 || z > 124) return;
+      const now = Date.now();
+      if (now - (player.lastKiteAt || 0) < 20000) return;        // the client brings a new kite in after 30 s
+      player.lastKiteAt = now;
+      const item = lobby.food.find((f) => f.id === 'kite');
+      item.x = x;
+      item.z = z;
+      item.active = true;
+      console.log(`[Food ${lobbyId}] ${player.name} shot down a kite: chicken at ${x.toFixed(1)}, ${z.toFixed(1)}`);
+      this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
     });
 
     // Dog food: walk over a tin to carry it (one at a time)
