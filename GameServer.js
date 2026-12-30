@@ -58,6 +58,14 @@ const WEAPON_KEYS = ['AR', 'PISTOL', 'KNIFE', 'GRENADE', 'SNIPER', 'LASER', 'KAT
 const NO_FALLOFF = new Set(['SNIPER', 'LASER', 'WHIP', 'FLAME']);
 const HEADSHOT_WEAPONS = new Set(['AR', 'PISTOL', 'SNIPER', 'UZI']);
 const PLAYER_EYE_HEIGHT = 1.7;
+/** How a player should be drawn by the others, or null if the client sent nothing usable. */
+const readPose = (p) => (p && typeof p === 'object' ? {
+  character: Number.isInteger(p.character) && p.character >= 0 && p.character < 32 ? p.character : 0,
+  weapon: WEAPON_KEYS[p.weapon] ? p.weapon : 0,
+  aiming: p.aiming === true,
+  eye: Number.isFinite(p.eye) ? Math.min(2, Math.max(0.5, p.eye)) : PLAYER_EYE_HEIGHT,
+  grounded: p.grounded !== false,
+} : null);
 const finite3 = (v) => v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 
 function calculateDamage(baseDamage, distance, maxRange, noFalloff = false) {
@@ -359,6 +367,7 @@ export class GameServer {
       if (data.rotation) {
         player.rotation = data.rotation;
       }
+      if (data.pose) player.pose = readPose(data.pose);
     });
 
     socket.on('shoot', (data) => {
@@ -844,6 +853,7 @@ export class GameServer {
           health: p.health,
           alive: p.alive,
           weapon: p.weapon,
+          pose: p.pose,
           team: p.team,
         });
       }
