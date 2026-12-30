@@ -7,33 +7,86 @@ const ROUNDS_TO_WIN = 3;
 
 const TEAMS = { A: 'teamA', B: 'teamB' };
 
-// Spawn points spread around the map — pick random ones, far from opponent
+// Where a player can start a round. Every point was checked against the map's
+// colliders: room to stand, open ground around it, and 4 m or more from anywhere
+// food or a dog tin can appear. yaw looks down the clearest way out. If the map
+// or those pools change, check these again (docs/03_MAP_REFERENCE.md).
 const SPAWN_POINTS = [
-  { x: -10, y: 1.7, z: -48 },  // north end of High St
-  { x: -3, y: 1.7, z: 24 },    // south end of High St
-  { x: 24.5, y: 1.7, z: -20 }, // East St
-  { x: -20, y: 1.7, z: -10 },  // west side shops
-  { x: -10, y: 1.7, z: 10 },   // market square area
-  { x: 27, y: 1.7, z: 20 },    // East St south
-  { x: -20, y: 1.7, z: -40 },  // near Church St
-  { x: 22, y: 1.7, z: 34 },    // Red Lion St
-  { x: -52, y: 1.7, z: -60 },  // park, north end of the promenade
-  { x: 36, y: 1.7, z: -45 },   // far east corner
-  { x: -42, y: 1.7, z: 6 },    // top of Church St, by the park corner
-  { x: -70, y: 1.7, z: -30 },  // upper park (client lifts the player onto the slope)
+  { x: -10, z: -48, yaw: 5.11 }, // 0 north end of High St
+  { x: -3, z: 24, yaw: 1.96 }, // 1 south end of High St
+  { x: 24.5, z: -14, yaw: 0 }, // 2 East St
+  { x: -10, z: 10, yaw: 0 }, // 3 market square
+  { x: 27, z: 20, yaw: 3.14 }, // 4 East St south
+  { x: 22, z: 34, yaw: 1.57 }, // 5 Red Lion St
+  { x: -52, z: -60, yaw: 3.93 }, // 6 park, north end of the promenade
+  { x: 36, z: -45, yaw: 0.39 }, // 7 far east corner
+  { x: -70, z: -30, yaw: 3.53 }, // 8 upper park
+  { x: 3, z: -50.5, yaw: 0 }, // 9 war memorial plaza
+  { x: -34, z: -70.5, yaw: 3.14 }, // 10 outside the Elgiva
+  { x: 14, z: 35.5, yaw: 1.18 }, // 11 outside the Red Lion pub
+  { x: -58, z: -17.5, yaw: 4.71 }, // 12 south-east corner of the park
+  { x: -66, z: 21, yaw: 0.39 }, // 13 churchyard hill
+  { x: -3.5, z: -15.5, yaw: 0 }, // 14 mid High St
+  { x: -2, z: -81, yaw: 3.53 }, // 15 Broad St
+  { x: -28.5, z: -15.5, yaw: 0.39 }, // 16 dual carriageway
+  { x: -62, z: 48, yaw: 3.14 }, // 17 Church St, by the cottages
+  { x: -3.5, z: 38, yaw: 1.18 }, // 18 Red Lion St west
+  { x: -3.5, z: -27.5, yaw: 3.14 }, // 19 High St, upper
+  { x: -6, z: 1.5, yaw: 1.18 }, // 20 market square, by the clock tower
+  { x: 25.5, z: 1, yaw: 3.14 }, // 21 East St middle
+  { x: 14, z: 34.5, yaw: 1.57 }, // 22 Red Lion St east
+  { x: 6, z: -66.5, yaw: 3.14 }, // 23 beside the war memorial
+  { x: -50.5, z: -45, yaw: 3.53 }, // 24 park, east side
+  { x: -48.5, z: 16, yaw: 4.71 }, // 25 Church St, top
+  { x: -6.5, z: 51.5, yaw: 5.89 }, // 26 south of Red Lion St
+  { x: -25, z: 76.5, yaw: 3.53 }, // 27 far south road
+  { x: -30, z: -63.5, yaw: 3.14 }, // 28 Chartridge Lane
+  { x: -28.5, z: 9.5, yaw: 3.14 }, // 29 dual carriageway, middle
+  { x: 31.5, z: -44, yaw: 0 }, // 30 north-east corner
+  { x: -28, z: -46, yaw: 0 }, // 31 dual carriageway, north
+  { x: -80, z: -5, yaw: 0.39 }, // 32 churchyard, west
+  { x: 24, z: 54, yaw: 3.53 }, // 33 south-east corner
+  { x: -28.5, z: 24, yaw: 3.14 }, // 34 dual carriageway, south
+  { x: 20, z: -70, yaw: 5.11 }, // 35 north-east, behind Broad St
+  { x: 36, z: -72, yaw: 2.36 }, // 36 far north-east
 ];
+const SPAWN_MIN_DISTANCE = 45;
+const SPAWN_MAX_DISTANCE = 110; // further apart is just a long walk
+// Pairs of points at least SPAWN_MIN_DISTANCE apart that can still see each other
+const SPAWN_SIGHTLINES = new Set((
+  '0-3 0-11 0-20 0-22 0-26 1-9 1-13 1-15 1-17 1-19 1-23 1-25 2-5 2-33 ' +
+  '2-35 2-36 3-9 3-15 3-23 3-27 4-30 4-35 5-17 5-25 5-30 5-34 5-36 6-13 ' +
+  '6-16 6-23 6-27 6-29 6-32 6-34 6-35 6-36 8-10 8-13 8-18 8-20 8-28 8-29 ' +
+  '9-18 9-20 9-26 9-27 10-12 10-16 10-27 10-29 10-32 10-34 10-35 11-14 11-17 11-19 ' +
+  '11-25 12-18 12-20 12-28 13-27 14-15 14-22 14-23 14-27 15-18 15-19 15-20 16-27 16-28 ' +
+  '16-32 17-18 17-22 17-26 17-27 17-33 18-23 18-25 19-22 19-27 20-23 20-27 21-30 21-33 ' +
+  '21-35 21-36 22-25 23-24 23-26 23-27 24-27 24-29 24-32 24-35 27-28 27-29 27-31 27-32 ' +
+  '27-34 28-29 28-34 28-35 28-36 29-31 30-33 31-34'
+).split(' '));
 
-function getRandomSpawnFarFrom(otherPos) {
-  if (!otherPos) {
-    return { ...SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)] };
-  }
-  // Sort by distance from opponent (descending) and pick from the top half
-  const sorted = SPAWN_POINTS
-    .map(sp => ({ ...sp, dist: Math.sqrt((sp.x - otherPos.x) ** 2 + (sp.z - otherPos.z) ** 2) }))
-    .sort((a, b) => b.dist - a.dist);
-  const candidates = sorted.slice(0, Math.ceil(sorted.length / 2));
-  const pick = candidates[Math.floor(Math.random() * candidates.length)];
-  return { x: pick.x, y: pick.y, z: pick.z };
+/**
+ * A random spawn index, far from and out of sight of the points in `enemies`,
+ * and never one in `avoid` (this player's last start, places already taken).
+ */
+function pickSpawn(enemies, avoid = []) {
+  const all = SPAWN_POINTS.map((_, i) => i).filter((i) => !avoid.includes(i));
+  const distance = (a, b) => Math.hypot(SPAWN_POINTS[a].x - SPAWN_POINTS[b].x, SPAWN_POINTS[a].z - SPAWN_POINTS[b].z);
+  const fair = all.filter((i) => enemies.every((e) => {
+    const d = distance(i, e);
+    return d >= SPAWN_MIN_DISTANCE && d <= SPAWN_MAX_DISTANCE &&
+      !SPAWN_SIGHTLINES.has(i < e ? `${i}-${e}` : `${e}-${i}`);
+  }));
+  if (fair.length) return fair[Math.floor(Math.random() * fair.length)];
+  // Only with several enemies about: as far as possible from the nearest one
+  const nearest = (i) => Math.min(...enemies.map((e) => distance(i, e)));
+  return all.reduce((best, i) => (nearest(i) > nearest(best) ? i : best));
+}
+
+function placeAt(player, spawn) {
+  const { x, z, yaw } = SPAWN_POINTS[spawn];
+  player.spawn = spawn;
+  player.position = { x, y: PLAYER_EYE_HEIGHT, z };
+  player.rotation = { x: 0, y: yaw };
 }
 
 const WEAPONS = {
@@ -190,6 +243,27 @@ export class GameServer {
     console.log('[GameServer] Initialized');
   }
 
+  /** Start of a round: everyone at a fresh random place with full health. */
+  spawnPlayers(lobbyId, lobby) {
+    const placed = [];
+    // In random order, so nobody always gets the first pick
+    const players = [...lobby.players.values()]
+      .map((p) => [Math.random(), p]).sort((a, b) => a[0] - b[0]).map(([, p]) => p);
+    for (const p of players) {
+      const enemies = placed.filter((o) => o.team !== p.team).map((o) => o.spawn);
+      placeAt(p, pickSpawn(enemies, [p.spawn, ...placed.map((o) => o.spawn)]));
+      placed.push(p);
+      p.health = 300;
+      p.poison = null; // fresh round: food poisoning does not carry over
+      p.alive = true;
+      this.io.to(lobbyId).emit('player_respawn', {
+        id: p.id,
+        position: p.position,
+        yaw: p.rotation.y,
+      });
+    }
+  }
+
   // Handle a kill: update scores, emit events, respawn BOTH players for new round
   handleKill(lobbyId, lobby, shooter, target, weaponLabel) {
     target.health = 0;
@@ -229,20 +303,7 @@ export class GameServer {
       // Again here: the survivor could still plant during the two-second wait
       lobby.mines = [];
       this.io.to(lobbyId).emit('mines_cleared');
-      // Collect all player positions first, then spawn each far from opponents
-      const players = [...lobby.players.values()];
-      for (const p of players) {
-        const opponent = players.find(o => o.team !== p.team);
-        const spawn = getRandomSpawnFarFrom(opponent ? opponent.position : null);
-        p.position = { ...spawn };
-        p.health = 300;
-        p.poison = null; // fresh round: food poisoning does not carry over
-        p.alive = true;
-        this.io.to(lobbyId).emit('player_respawn', {
-          id: p.id,
-          position: p.position,
-        });
-      }
+      this.spawnPlayers(lobbyId, lobby);
       this.io.to(lobbyId).emit('round_start', {
         round: lobby.scores[TEAMS.A] + lobby.scores[TEAMS.B] + 1,
         scores: lobby.scores,
@@ -285,19 +346,10 @@ export class GameServer {
         else teamBCount++;
       }
       const team = teamACount <= teamBCount ? TEAMS.A : TEAMS.B;
-      // Find opponent position (if any) and spawn far from them
-      let opponentPos = null;
-      for (const p of lobby.players.values()) {
-        if (p.team !== team) { opponentPos = p.position; break; }
-      }
-      const spawn = getRandomSpawnFarFrom(opponentPos);
-
       const player = {
         id: socket.id,
         name: playerName || `Player${lobby.players.size + 1}`,
         team,
-        position: { ...spawn },
-        rotation: { x: 0, y: 0 },
         health: 300,
         alive: true,
         weapon: 0,
@@ -307,6 +359,9 @@ export class GameServer {
         loadout: null,
         ready: false,
       };
+
+      // A placeholder until the match starts and spawnPlayers() places everyone
+      placeAt(player, pickSpawn([...lobby.players.values()].filter((p) => p.team !== team).map((p) => p.spawn)));
 
       lobby.players.set(socket.id, player);
       this.playerLobbyMap.set(socket.id, lobbyId);
@@ -592,6 +647,7 @@ export class GameServer {
         initFood(lobby);
         initDog(lobby);
         this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
+        this.spawnPlayers(lobbyId, lobby);
         this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
         this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
         console.log(`[Lobby ${lobbyId}] All players locked in — game started!`);
@@ -721,6 +777,7 @@ export class GameServer {
       initFood(lobby);
       initDog(lobby);
       this.io.to(lobbyId).emit('game_started', { startTime: lobby.startTime });
+      this.spawnPlayers(lobbyId, lobby);
       this.io.to(lobbyId).emit('food_state', foodStatePayload(lobby));
       this.io.to(lobbyId).emit('dog_state', dogStatePayload(lobby));
       console.log(`[Lobby ${lobbyId}] Game started!`);
